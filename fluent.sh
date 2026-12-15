@@ -4,6 +4,77 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+launch_license_reviewer() {
+  local reviewer="${API_CONTEXT:-../fluent-api}/license-reviewer.sh"
+  local runtime='' ui=web network_set=false database network engine_version engine_major
+  local -a args=("$@") launch=("$reviewer")
+  if [[ ! -x "$reviewer" ]]; then
+    echo "License reviewer launcher not found at $reviewer. Check the API checkout or API_CONTEXT." >&2
+    exit 1
+  fi
+
+  # Read launcher options only. Forward the original arguments unchanged.
+  while (($#)); do
+    case "$1" in
+      -h|--help)
+        cat <<'USAGE'
+Usage: ./fluent.sh license-reviewer [launcher options] [-- classifier options]
+
+Set API_CONTEXT in the shell to use a different Fluent API checkout.
+For the running Platform Compose database, set DATABASE_URL to use the db
+service hostname and its container port (5432) with your database credentials
+and name. Inside the reviewer container, localhost refers to the reviewer.
+A shell DATABASE_URL takes precedence over the API checkout's .env.
+
+USAGE
+        exec "$reviewer" "${args[@]}"
+        ;;
+      --) break ;;
+      --runtime=*) runtime="${1#*=}" ;;
+      --ui=*) ui="${1#*=}" ;;
+      --network=*) network_set=true ;;
+      --runtime|--network|--ui|--port)
+        if (($# < 2)); then exec "$reviewer" "${args[@]}"; fi
+        case "$1" in
+          --runtime) runtime="$2" ;;
+          --ui) ui="$2" ;;
+          --network) network_set=true ;;
+        esac
+        shift
+        ;;
+    esac
+    shift
+  done
+
+  # A supplied network may belong to Podman. Leave it to the standalone launcher.
+  if [[ "$network_set" == false && -z "${LICENSE_REVIEWER_NETWORK:-}" ]] &&
+    [[ -z "$runtime" || "$runtime" == docker ]] &&
+    database="$(docker compose ps --quiet --status running db 2>/dev/null)" &&
+    [[ -n "$database" && "$database" != *$'\n'* ]] &&
+    network="$(docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{range $endpoint.Aliases}}{{if eq . "db"}}{{println $name}}{{end}}{{end}}{{end}}' "$database" 2>/dev/null)" &&
+    [[ -n "$network" && "$network" != *$'\n'* ]] &&
+    [[ "$(docker network inspect --format '{{.Driver}} {{.Internal}}' -- "$network" 2>/dev/null)" == 'bridge false' ]]; then
+    if [[ -z "$runtime" ]]; then
+      if [[ "$ui" == web ]]; then
+        # Match the standalone launcher's minimum Docker Engine for web mode.
+        engine_version="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" || engine_version=''
+        engine_major="${engine_version%%.*}"
+        if [[ ! "$engine_major" =~ ^[0-9]+$ ]] || ((10#$engine_major < 28)); then
+          exec "${launch[@]}" ${args[@]+"${args[@]}"}
+        fi
+      fi
+      launch+=(--runtime=docker)
+    fi
+    launch+=("--network=$network")
+  fi
+  exec "${launch[@]}" ${args[@]+"${args[@]}"}
+}
+
+if [[ "${1:-}" == license-reviewer ]]; then
+  shift
+  launch_license_reviewer "$@"
+fi
+
 # ── Runtime detection (prefer native Podman pods) ─────────────────────────────
 
 detect_runtime() {
@@ -836,6 +907,9 @@ Database:
   db:seed [target]        Run seeds (api, ai, or all)
   db:psql                 Open psql session
   db:studio               Launch Drizzle Studio on the host
+
+License review:
+  license-reviewer [args]  Launch the reviewer on the running Compose database network when available
 
 Lifecycle:
   clean [service]         Remove containers and volumes

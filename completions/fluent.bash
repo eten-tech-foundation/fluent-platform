@@ -16,7 +16,7 @@ _fluent_complete() {
   cword=$COMP_CWORD
 
   local ecosystem="up down restart logs status shell clean fresh build setup check-repos \
-    db:migrate db:seed db:init db:psql db:studio repos help"
+    db:migrate db:seed db:init db:psql db:studio license-reviewer repos help"
   local targets="api ai web worker"
   local services="api ai web worker db"
 
